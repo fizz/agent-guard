@@ -51,9 +51,9 @@ Unknown fields are preserved by adapters but ignored by this policy core.
 ## Local use
 
 ```zsh
-python3 -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 printf '%s\n' '{"version":1,"harness":"manual","event":"pre_tool","tool":"shell","input":{"command":"pr-voice-approve abc123"}}' | \
-  PYTHONPATH=src python3 -m agent_guard.cli check
+  PYTHONPATH=src python -m agent_guard.cli check
 ```
 
 Adapters belong in separate packages or directories.  They should only map a

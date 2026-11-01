@@ -28,7 +28,7 @@ function requestFor(event: any, fallbackCwd: string) {
 }
 
 async function evaluate(request: object): Promise<GuardResult> {
-  const python = process.env.AGENT_GUARD_PYTHON ?? "python3"
+  const python = process.env.AGENT_GUARD_PYTHON ?? "python"
   const child = Bun.spawn([python, "-m", "agent_guard.cli", "check"], {
     cwd: projectRoot,
     env: { ...process.env, PYTHONPATH: `${projectRoot}/src` },
