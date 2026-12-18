@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import PurePath
 
 from .protocol import Decision, Request, Result
+from .retention import one_retention_boundary_per_session
 
 Rule = Callable[[Request], Result | None]
 
@@ -120,6 +121,7 @@ RULES: tuple[Rule, ...] = (
     _no_self_approval,
     _no_ephemeral_artifacts,
     _no_secret_to_durable_memory,
+    one_retention_boundary_per_session,
 )
 
 
