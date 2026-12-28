@@ -30,8 +30,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "rules":
-        for rule in RULES:
-            print(rule.__name__.removeprefix("_"))
+        for name in RULES:
+            print(name)
         return 0
 
     try:
@@ -39,10 +39,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as error:
         print(f"agent-guard: {error}", file=sys.stderr)
         return 2
+    except Exception as error:
+        # Exit 1 means "deny", so a defect must not end with Python's own exit code 1.
+        print(f"agent-guard: internal error: {type(error).__name__}: {error}", file=sys.stderr)
+        return 2
     print(json.dumps(result.to_dict(), sort_keys=True))
     return 0 if result.decision.value != "deny" else 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
