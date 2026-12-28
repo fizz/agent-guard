@@ -24,10 +24,21 @@ name a session or to shorten it, and can pick another model for them. Such a hel
 request can come first and holds the same messages, so without a boundary it goes only
 to a model that keeps nothing.
 
-The rule is symmetric on purpose. Zero-retention to retaining is the disclosure.
-Retaining to zero-retention discloses nothing, but without it a session would
-collect retained content and then read as a zero-retention session, so its label
-would be false.
+A compaction is the exception. When the first message is too long for the model, the
+harness shortens it before the conversation starts, and the turn can end there. So a
+compaction that a zero-retention model gets sets the boundary to zero-retention.
+
+A fork holds the messages of another session, and a subagent gets its prompt from one.
+Both have a session id of their own, so the adapter sends the ids of the sessions that
+they come from. If one of those is a zero-retention session, the new one is too. From a
+retaining session it takes nothing and chooses for itself: a provider that keeps data
+has those messages already. So a retaining session can use a zero-retention subagent.
+When the harness cannot look up a source, only a zero-retention model gets the messages,
+unless every nearer source is a retaining session.
+
+Inside one session the rule is symmetric on purpose. Zero-retention to retaining is the
+disclosure. Retaining to zero-retention discloses nothing, but without it a session that
+used both would read as a zero-retention session, so its label would be false.
 
 A provider that nobody has listed is refused. A name does not say whether a provider
 keeps data, and a wrong guess in either direction is a disclosure or a false label.
@@ -54,7 +65,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +178,32 @@ class LedgerError(Exception):
     """The ledger exists but cannot be read, or it cannot be written."""
 
 
+#: The side of a session when the harness could not say where it comes from.
+UNKNOWN = "unknown"
+
+
+def _side(
+    sessions: Mapping[str, Mapping[str, Any]], session_id: str, sources: Sequence[Any]
+) -> str | None:
+    """The recorded side of a session. Without one, ZERO_RETENTION if a source is on that
+    side, UNKNOWN if one can be, and None if the session chooses for itself.
+    """
+
+    if session_id in sessions:
+        return sessions[session_id]["boundary"]
+    sides = [
+        sessions.get(source, {}).get("boundary") if source and isinstance(source, str) else UNKNOWN
+        for source in sources
+    ]
+    if ZERO_RETENTION in sides:
+        return ZERO_RETENTION
+    if UNKNOWN not in sides:
+        return None
+    # The nearest source comes first. When every source before the unknown one is on the
+    # retaining side, a provider that keeps data already has all of these messages.
+    return None if set(sides[: sides.index(UNKNOWN)]) == {RETAINING} else UNKNOWN
+
+
 def _is_entry(value: Any) -> bool:
     if not isinstance(value, Mapping) or value.get("boundary") not in (RETAINING, ZERO_RETENTION):
         return False
@@ -221,18 +258,32 @@ class SessionLedger:
                 fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def boundary(self, session_id: str) -> str | None:
-        """The boundary recorded for a session, or None if it has none."""
+    def boundary(self, session_id: str, sources: Sequence[Any] = ()) -> str | None:
+        """The boundary of a session, or what it takes from its sources."""
 
-        return self._read().get(session_id, {}).get("boundary")
+        return _side(self._read(), session_id, sources)
 
-    def establish(self, session_id: str, boundary: str, *, restart: bool = False) -> str:
-        """The session's boundary. The first caller sets it; a restart sets it again."""
+    def establish(
+        self,
+        session_id: str,
+        boundary: str,
+        *,
+        sources: Sequence[Any] = (),
+        restart: bool = False,
+    ) -> str | None:
+        """The session's boundary. The first caller sets it; a restart sets it again.
+
+        A caller that asks for the retaining side does not get it when a source of the
+        session is on the other side or unknown. Then nothing is recorded.
+        """
 
         with self._locked():
             sessions = self._read()
-            if session_id in sessions and not restart:
-                return sessions[session_id]["boundary"]
+            if restart:
+                sessions.pop(session_id, None)
+            side = _side(sessions, session_id, sources)
+            if session_id in sessions or (side is not None and boundary == RETAINING):
+                return side
             sessions[session_id] = {"boundary": boundary, "set_at": time.time()}
             self._write(sessions)
             return boundary
@@ -276,6 +327,12 @@ def one_retention_boundary_per_session(
     kind = request.input.get("kind")
     is_helper = isinstance(kind, str) and kind not in ("", "primary")
 
+    # Where a fork or a subagent comes from, the nearest first. Anything that is not an id
+    # stands for a source that the adapter could not look up.
+    sources = request.input.get("source_session_ids", [])
+    if not isinstance(sources, list):
+        sources = [None]
+
     store = ledger if ledger is not None else SessionLedger()
     wanted = boundary_for(provider, model)
     # The model is part of the name, because two models of one provider can differ.
@@ -289,34 +346,57 @@ def one_retention_boundary_per_session(
             f"{only_this}",
             (RULE,),
         )
+    # A compaction can be the only request that a session ever sends. When its model keeps
+    # data, it can be a model that nobody chose for the conversation, so it sets nothing.
+    sets_side = not is_helper or (kind == "compaction" and wanted == ZERO_RETENTION)
     try:
-        if is_helper:
-            established = store.boundary(session_id)
+        if sets_side:
+            restart = is_empty and not is_helper
+            established = store.establish(session_id, wanted, sources=sources, restart=restart)
         else:
-            established = store.establish(session_id, wanted, restart=is_empty)
+            established = store.boundary(session_id, sources)
     except LedgerError as error:
         return Result(Decision.DENY, _ledger_help(store.path, str(error)), (RULE,))
 
-    if wanted == established or (established is None and wanted == ZERO_RETENTION):
+    if wanted == established or (established in (None, UNKNOWN) and wanted == ZERO_RETENTION):
         return None
 
-    if established is None:
+    if established == UNKNOWN:
         return Result(
             Decision.DENY,
-            f"The harness asked {name} for a {kind} before the conversation chose its model. "
-            f"{name} retains data, so the first message does not go there.",
+            "agent-guard cannot find out which session this one comes from. If that is a "
+            f"zero-retention session, {name} would get its messages and retain them. Use a "
+            f"zero-retention model here, or start a new session to use {name}.",
             (RULE,),
         )
 
+    if established is None:
+        advice = ""
+        if kind == "compaction":
+            advice = (
+                " The messages are too long for the model of this session. Start a new session "
+                "with a shorter message, or choose a model with a larger context."
+            )
+        return Result(
+            Decision.DENY,
+            f"The harness asked {name} for a {kind} before the conversation chose its model. "
+            f"{name} retains data, so the first message does not go there.{advice}",
+            (RULE,),
+        )
+
+    holds, advice = "This session holds messages written with", ""
     if wanted == RETAINING:
+        start = f"{holds} a zero-retention model."
+        if sources:
+            start = f"{holds} a zero-retention model, or it comes from a session that does."
+            advice = " A subagent needs a zero-retention model here."
         detail = (
-            "This session holds messages written with a zero-retention model. "
-            f"Sending them to {name} would disclose them to a provider that retains data."
+            f"{start} Sending them to {name} would disclose them to a provider that retains data."
         )
     else:
         detail = (
-            "This session holds messages written with a provider that retains data. "
+            f"{holds} a provider that retains data. "
             f"Continuing on {name} would put retained content into a zero-retention session."
         )
 
-    return Result(Decision.DENY, f"{detail} Start a new session to use {name}.", (RULE,))
+    return Result(Decision.DENY, f"{detail} Start a new session to use {name}.{advice}", (RULE,))

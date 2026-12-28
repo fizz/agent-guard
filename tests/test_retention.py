@@ -179,6 +179,7 @@ def test_a_helper_request_does_not_choose_the_side_of_a_session(ledger):
     refused = evaluate(helper_request("s1", HOSTED))
     assert refused.decision is Decision.DENY
     assert "title" in refused.reason
+    assert "shorter" not in refused.reason
     assert ledger.boundary("s1") is None
     assert evaluate(model_request("s1", PRIVATE, 1)).decision is Decision.ALLOW
     assert ledger.boundary("s1") == ZERO_RETENTION
@@ -196,6 +197,134 @@ def test_a_helper_request_stays_on_the_side_of_its_session(ledger):
     assert evaluate(helper_request("s1", HOSTED, "compaction")).decision is Decision.DENY
     evaluate(model_request("s2", HOSTED, 1))
     assert evaluate(helper_request("s2", HOSTED)).decision is Decision.ALLOW
+
+
+def test_a_compaction_that_keeps_nothing_sets_the_side(ledger):
+    # A long first message is compacted before the conversation gets its first answer. If
+    # the turn ends there, the session already holds a message for a zero-retention model.
+    assert evaluate(helper_request("s1", PRIVATE, "compaction")).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == ZERO_RETENTION
+    assert evaluate(model_request("s1", HOSTED, 1)).decision is Decision.DENY
+
+
+def test_a_compaction_that_keeps_data_does_not_set_the_side(ledger):
+    # The operator can give compaction a model of its own, so this one says nothing about
+    # the model of the conversation.
+    refused = evaluate(helper_request("s1", HOSTED, "compaction"))
+    assert refused.decision is Decision.DENY
+    assert "Start a new session with a shorter message" in refused.reason
+    assert "larger context" in refused.reason
+    assert ledger.boundary("s1") is None
+    assert evaluate(model_request("s1", PRIVATE, 1)).decision is Decision.ALLOW
+
+
+def from_sessions(session_id, model, sources, **fields):
+    """A request of a fork or a subagent, with the sessions that it comes from."""
+
+    values = {"session_id": session_id, "model": model, "source_session_ids": sources, **fields}
+    return Request(1, "test", MODEL_REQUEST_EVENT, "model", input=values)
+
+
+def test_a_fork_or_a_subagent_of_a_zero_retention_session_stays_there(ledger):
+    evaluate(model_request("source", PRIVATE, 1))
+    refused = evaluate(from_sessions("s1", HOSTED, ["source"]))
+    assert refused.decision is Decision.DENY
+    assert "comes from a session" in refused.reason
+    assert "A subagent" in refused.reason
+    assert evaluate(from_sessions("s1", PRIVATE, ["source"])).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == ZERO_RETENTION
+    # The refusal does not depend on what the harness still knows.
+    assert evaluate(from_sessions("s1", HOSTED, [])).decision is Decision.DENY
+
+
+@pytest.mark.parametrize("model", [PRIVATE, HOSTED])
+def test_a_fork_or_a_subagent_of_a_retaining_session_chooses_its_own_side(ledger, model):
+    # The provider that keeps data has these messages already, so nothing new leaks.
+    evaluate(model_request("source", HOSTED, 1))
+    assert evaluate(from_sessions("s1", model, ["source"])).decision is Decision.ALLOW
+    # From here on, the session is like any other one, in both directions.
+    other = HOSTED if model is PRIVATE else PRIVATE
+    assert evaluate(from_sessions("s1", other, ["source"])).decision is Decision.DENY
+    assert evaluate(from_sessions("s1", model, ["source"])).decision is Decision.ALLOW
+
+
+@pytest.mark.parametrize("sources", [["private", "hosted"], ["hosted", "private"]])
+def test_one_zero_retention_source_is_enough_in_any_order(ledger, sources):
+    evaluate(model_request("private", PRIVATE, 1))
+    evaluate(model_request("hosted", HOSTED, 1))
+    assert evaluate(from_sessions("s1", HOSTED, sources)).decision is Decision.DENY
+    assert evaluate(from_sessions("s1", PRIVATE, sources)).decision is Decision.ALLOW
+
+
+def test_a_source_without_a_side_lets_the_session_choose(ledger):
+    assert evaluate(from_sessions("s1", HOSTED, ["source"])).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == RETAINING
+
+
+def test_an_empty_fork_or_subagent_still_takes_the_side_of_its_source(ledger):
+    evaluate(model_request("source", PRIVATE, 1))
+    result = evaluate(from_sessions("s1", HOSTED, ["source"], message_count=0))
+    assert result.decision is Decision.DENY
+
+
+@pytest.mark.parametrize("kind", ["title", "compaction"])
+@pytest.mark.parametrize("source", ["private", "hosted"])
+def test_a_helper_request_of_a_new_fork_goes_only_to_a_model_that_keeps_nothing(
+    ledger, kind, source
+):
+    # Also after a retaining source: the fork can hold a new message for a private model.
+    evaluate(model_request("private", PRIVATE, 1))
+    evaluate(model_request("hosted", HOSTED, 1))
+    refused = evaluate(from_sessions("s1", HOSTED, [source], kind=kind))
+    assert refused.decision is Decision.DENY
+    assert ledger.boundary("s1") is None
+    assert evaluate(from_sessions("s1", PRIVATE, [source], kind=kind)).decision is Decision.ALLOW
+    expected = ZERO_RETENTION if kind == "compaction" else None
+    assert ledger.boundary("s1") == expected
+
+
+UNKNOWN_SOURCES = [[None], ["unused", None], [None, "hosted"], None, "source", [7], [""], {}]
+
+
+@pytest.mark.parametrize("sources", UNKNOWN_SOURCES)
+@pytest.mark.parametrize("kind", ["primary", "title", "compaction"])
+def test_an_unknown_source_refuses_a_model_that_keeps_data(ledger, sources, kind):
+    evaluate(model_request("hosted", HOSTED, 1))
+    result = evaluate(from_sessions("s1", HOSTED, sources, kind=kind))
+    assert result.decision is Decision.DENY
+    assert "cannot find out" in result.reason
+    # One failed lookup does not put the session on a side.
+    assert ledger.boundary("s1") is None
+    assert evaluate(from_sessions("s1", HOSTED, [])).decision is Decision.ALLOW
+
+
+@pytest.mark.parametrize("sources", UNKNOWN_SOURCES)
+def test_an_unknown_source_lets_a_zero_retention_model_through(ledger, sources):
+    assert evaluate(from_sessions("s1", PRIVATE, sources, kind="title")).decision is Decision.ALLOW
+    assert ledger.boundary("s1") is None
+    assert evaluate(from_sessions("s1", PRIVATE, sources)).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == ZERO_RETENTION
+
+
+def test_an_unknown_source_does_not_matter_when_the_session_has_a_side(ledger):
+    evaluate(model_request("s1", HOSTED, 1))
+    assert evaluate(from_sessions("s1", HOSTED, [None])).decision is Decision.ALLOW
+    assert evaluate(from_sessions("s1", PRIVATE, [None])).decision is Decision.DENY
+
+
+def test_a_deleted_source_still_counts_when_the_record_has_it(ledger):
+    evaluate(model_request("deleted", PRIVATE, 1))
+    result = evaluate(from_sessions("s1", HOSTED, ["deleted", None]))
+    assert result.decision is Decision.DENY
+    assert "comes from a session" in result.reason
+
+
+def test_what_a_retaining_source_came_from_does_not_matter(ledger):
+    # A provider that keeps data got everything that the deleted session held.
+    evaluate(model_request("deleted", HOSTED, 1))
+    assert evaluate(from_sessions("s1", HOSTED, ["deleted", None])).decision is Decision.ALLOW
+    # But a source without a side can be on either one.
+    assert evaluate(from_sessions("s2", HOSTED, ["x", "deleted", None])).decision is Decision.DENY
 
 
 def test_a_helper_request_never_resets_the_side(ledger):

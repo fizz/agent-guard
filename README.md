@@ -79,6 +79,20 @@ message goes with the switch. This rule stops that request.
   never sets the boundary. It can use a model that you did not choose. If it comes
   before the conversation, it goes only to a zero-retention model, so a session can
   stay without a title.
+- A compaction can come before the conversation too, when the first message is too long
+  for the model. On a zero-retention model it sets the boundary, because the session
+  can end there. On a retaining model it is refused, and a shorter message in the same
+  session does not help, because the long one is still there. Start a new session with
+  a shorter message, or choose a model with a larger context. After the first answer,
+  the same model can compact the session.
+- A retaining model whose context is too small for the instructions and tools of the
+  harness needs a compaction before every first message. It cannot start a session.
+- A fork holds the messages of another session, and a subagent gets its prompt from
+  one. If a session is zero-retention, so are its forks and its subagents. The forks and
+  subagents of a retaining session choose their own side.
+- When the harness cannot look up where a fork or a subagent comes from, a request to a
+  retaining model is refused, unless the record shows that it comes from a retaining
+  session. A zero-retention model still works.
 - You say on which side each provider is. Put the names in
   `AGENT_GUARD_ZERO_RETENTION_PROVIDERS` and `AGENT_GUARD_RETAINING_PROVIDERS`,
   separated by commas. A name is the part before the slash in `provider/model`.
@@ -120,8 +134,8 @@ does not stop a program that is built to get around it. It does not see:
 - files that programs outside the lists above write, such as `tar` or `git clone`;
 - the contents of a file that a command copies;
 - a credential that is split over two calls;
-- what an agent gives to a subagent: that is a new session, and it chooses its own
-  side of the retention boundary;
+- the answer of a zero-retention subagent that a retaining session called: it goes back
+  to that session, and so to its provider;
 - `/var/tmp`, and a plain `mktemp` that only makes an empty file;
 - pull requests that another client publishes, such as `glab` or an HTTP library,
   pull requests that are edited through the issues endpoint of GitHub, an API address
@@ -175,8 +189,13 @@ For `"event": "model.request"`, sent before a request goes to a model:
 - `input.kind`: `primary` for the conversation, or the name of a request that the
   harness makes for itself, such as `title`. Without it, the request counts as the
   conversation.
+- `input.source_session_ids`: for a fork or a subagent, a list of the sessions that it
+  comes from, the nearest first: the source or the parent, then where that one comes
+  from. Put `null` where the harness cannot look one up. Without this field, a fork or
+  a subagent of a zero-retention session can go to a retaining model.
 - `input.message_count`: optional. Send `0` only for an empty session, because
-  `0` lets the session choose its boundary again. Never send the messages.
+  `0` lets the session choose its boundary again. A fork or a subagent of a
+  zero-retention session does not get that choice. Never send the messages.
 
 The policy ignores fields that it does not know.
 
@@ -197,6 +216,8 @@ An adapter must block the action when it gets no decision.
 - **A defect in a rule**: exit 2.
 - **A session record that cannot be read or written**: `deny`.
 - **A model request without a session or a provider**: `deny`.
+- **A request to a retaining model, from a session that has no side and an unknown
+  source**: `deny`.
 
 ## Try it
 
