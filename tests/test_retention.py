@@ -14,6 +14,7 @@ from agent_guard.retention import (
     ZERO_RETENTION,
     SessionLedger,
     boundary_for,
+    model_of,
     provider_of,
 )
 
@@ -106,6 +107,136 @@ def test_an_operator_names_the_providers(monkeypatch):
     assert boundary_for("anthropic") == ZERO_RETENTION
     # A provider in both of the operator's lists keeps data.
     assert boundary_for("other") == RETAINING
+
+
+def test_an_operator_names_one_model_of_a_provider(monkeypatch):
+    monkeypatch.setenv("AGENT_GUARD_ZERO_RETENTION_PROVIDERS", "Gateway/Open-1, agency, new/a/b")
+    monkeypatch.setenv("AGENT_GUARD_RETAINING_PROVIDERS", "gateway, agency/preview")
+    # The entry for the model comes before the entry for its provider, in both directions.
+    assert boundary_for("gateway", "open-1") == ZERO_RETENTION
+    assert boundary_for("gateway", "OPEN-1") == ZERO_RETENTION
+    assert boundary_for("gateway", "open-10") == RETAINING
+    assert boundary_for("agency", "preview") == RETAINING
+    assert boundary_for("agency", "stable") == ZERO_RETENTION
+    # Without a model, only the entry for the provider counts.
+    assert boundary_for("gateway") == RETAINING
+    # One listed model says nothing about the other models of an unlisted provider.
+    assert boundary_for("new", "a/b") == ZERO_RETENTION
+    assert boundary_for("new", "a") is None
+    assert boundary_for("new") is None
+
+
+def test_a_model_in_both_lists_keeps_data(monkeypatch):
+    monkeypatch.setenv("AGENT_GUARD_ZERO_RETENTION_PROVIDERS", "gateway, gateway/m")
+    monkeypatch.setenv("AGENT_GUARD_RETAINING_PROVIDERS", "gateway/m")
+    assert boundary_for("gateway", "m") == RETAINING
+
+
+@pytest.mark.parametrize("provider", ["opencode", "opencode-go"])
+def test_a_provider_with_mixed_models_keeps_data_until_a_model_is_listed(monkeypatch, provider):
+    assert boundary_for(provider, "kimi-k3") == RETAINING
+    monkeypatch.setenv("AGENT_GUARD_ZERO_RETENTION_PROVIDERS", f"{provider}/kimi-k3")
+    assert boundary_for(provider, "kimi-k3") == ZERO_RETENTION
+    assert boundary_for(provider, "big-pickle") == RETAINING
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda model: {"model": {"providerID": "opencode", "id": model}},
+        lambda model: {"model": {"providerID": "opencode", "modelID": model}},
+        lambda model: {"model": f"opencode/{model}"},
+        lambda model: {"provider": "opencode", "model": model},
+        lambda model: {"provider": "opencode", "model": {"id": model}},
+        lambda model: {"provider": "opencode", "model": f"opencode/{model}"},
+    ],
+)
+def test_a_session_cannot_move_between_two_models_of_one_provider(ledger, monkeypatch, shape):
+    monkeypatch.setenv("AGENT_GUARD_ZERO_RETENTION_PROVIDERS", "opencode")
+    monkeypatch.setenv("AGENT_GUARD_RETAINING_PROVIDERS", "opencode/big-pickle")
+
+    def ask(model):
+        fields = {"session_id": "s1", **shape(model)}
+        return evaluate(Request(1, "test", MODEL_REQUEST_EVENT, "model", input=fields))
+
+    assert ask("kimi-k3").decision is Decision.ALLOW
+    assert ask("glm-5.4").decision is Decision.ALLOW
+    refused = ask("big-pickle")
+    assert refused.decision is Decision.DENY
+    # The message names the model, because the provider alone is on the other side.
+    assert "opencode/big-pickle" in refused.reason
+
+
+def helper_request(session_id, model, kind="title", **fields):
+    """A request that the harness makes for itself, for example to name the session."""
+
+    values = {"session_id": session_id, "model": model, "kind": kind, **fields}
+    return Request(1, "test", MODEL_REQUEST_EVENT, "model", input=values)
+
+
+def test_a_helper_request_does_not_choose_the_side_of_a_session(ledger):
+    # A harness can ask for the title first, with a model that nobody chose.
+    refused = evaluate(helper_request("s1", HOSTED))
+    assert refused.decision is Decision.DENY
+    assert "title" in refused.reason
+    assert ledger.boundary("s1") is None
+    assert evaluate(model_request("s1", PRIVATE, 1)).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == ZERO_RETENTION
+
+
+def test_a_helper_request_that_keeps_nothing_goes_through_and_sets_nothing(ledger):
+    assert evaluate(helper_request("s1", PRIVATE)).decision is Decision.ALLOW
+    assert ledger.boundary("s1") is None
+    assert evaluate(model_request("s1", HOSTED, 1)).decision is Decision.ALLOW
+
+
+def test_a_helper_request_stays_on_the_side_of_its_session(ledger):
+    evaluate(model_request("s1", PRIVATE, 1))
+    assert evaluate(helper_request("s1", PRIVATE, "compaction")).decision is Decision.ALLOW
+    assert evaluate(helper_request("s1", HOSTED, "compaction")).decision is Decision.DENY
+    evaluate(model_request("s2", HOSTED, 1))
+    assert evaluate(helper_request("s2", HOSTED)).decision is Decision.ALLOW
+
+
+def test_a_helper_request_never_resets_the_side(ledger):
+    evaluate(model_request("s1", PRIVATE, 1))
+    assert evaluate(helper_request("s1", HOSTED, message_count=0)).decision is Decision.DENY
+    assert ledger.boundary("s1") == ZERO_RETENTION
+
+
+@pytest.mark.parametrize("kind", ["primary", "", None, 7])
+def test_a_request_without_a_helper_kind_is_the_conversation(ledger, kind):
+    assert evaluate(helper_request("s1", HOSTED, kind)).decision is Decision.ALLOW
+    assert ledger.boundary("s1") == RETAINING
+
+
+def test_a_helper_request_is_refused_when_the_record_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_GUARD_STATE_DIR", str(tmp_path))
+    (tmp_path / "sessions.json").write_text("{", encoding="utf-8")
+    assert evaluate(helper_request("s1", PRIVATE)).decision is Decision.DENY
+
+
+def test_an_unlisted_model_is_refused_with_both_ways_to_list_it(ledger):
+    result = evaluate(model_request("s1", "new/some-model", 0))
+    assert result.decision is Decision.DENY
+    assert "add new to AGENT_GUARD_ZERO_RETENTION_PROVIDERS" in result.reason
+    assert "add new/some-model." in result.reason
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"providerID": "gateway", "id": "Open-1"}, "open-1"),
+        ({"providerID": "gateway", "modelID": "open-1", "id": "other"}, "open-1"),
+        ("gateway/vendor/open-1", "vendor/open-1"),
+        ("gateway", ""),
+        ({"providerID": "gateway"}, ""),
+        ({"providerID": "gateway", "id": 7}, ""),
+        (None, ""),
+    ],
+)
+def test_the_model_is_read_from_every_reported_shape(value, expected):
+    assert model_of(value) == expected
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,7 @@ const state = mkdtempSync(join(tmpdir(), "agent-guard-"))
 
 beforeAll(async () => {
   process.env.AGENT_GUARD_STATE_DIR = state
-  process.env.AGENT_GUARD_ZERO_RETENTION_PROVIDERS = "local"
+  process.env.AGENT_GUARD_ZERO_RETENTION_PROVIDERS = "local,opencode-go/kimi-k3"
   delete process.env.AGENT_GUARD_RETAINING_PROVIDERS
   const hook = async (name: string, run: (event: object) => Promise<void>) => { hooks[name] = run }
   await plugin.setup({ location: { directory: PROJECT }, tool: { hook }, session: { hook } })
@@ -22,8 +22,8 @@ beforeAll(async () => {
 afterAll(() => rmSync(state, { recursive: true }))
 
 const tool = (name: string, input: object) => hooks["execute.before"]({ tool: name, sessionID: "s1", input })
-const model = (sessionID: string, providerID: string) =>
-  hooks["model.request"]({ sessionID, model: { id: "m1", providerID } })
+const model = (sessionID: string, providerID: string, id = "m1", kind = "primary") =>
+  hooks["model.request"]({ sessionID, kind, model: { id, providerID } })
 
 test("harmless work goes through", async () => {
   await tool("shell", { command: "git status --short" })
@@ -72,6 +72,16 @@ test("a session stays with one kind of provider", async () => {
   await expect(model("s1", "openai")).rejects.toThrow("one-retention-boundary-per-session")
   await model("s2", "openai")
   await expect(model("s3", "unknown")).rejects.toThrow("AGENT_GUARD_ZERO_RETENTION_PROVIDERS")
+})
+
+test("two models of one provider can be on different sides", async () => {
+  await model("s4", "opencode-go", "kimi-k3")
+  await expect(model("s4", "opencode-go", "grok-4.7")).rejects.toThrow("opencode-go/grok-4.7")
+})
+
+test("a title that comes first does not send the first message to a provider that keeps it", async () => {
+  await expect(model("s5", "opencode-go", "gpt-6-luna", "title")).rejects.toThrow("title")
+  await model("s5", "opencode-go", "kimi-k3")
 })
 
 test("a damaged session record stops the request", async () => {

@@ -27,7 +27,10 @@ ln -s ~/src/agent-guard/adapters/opencode/agent-guard.ts \
 ```
 
 Name the providers that you use before the first start. OpenCode shows the name
-before the slash in `provider/model`. A provider that is on no list is refused:
+before the slash in `provider/model`. A provider that is on no list is refused.
+The plans of OpenCode itself, `opencode` and `opencode-go`, count as providers that
+keep data, because some of their models do. List the models that you checked, for
+example `opencode-go/kimi-k3`:
 
 ```sh
 opencode service set env AGENT_GUARD_ZERO_RETENTION_PROVIDERS my-local-model
@@ -46,8 +49,8 @@ OpenCode V2 runs the plugin in a background service. Set these with
 
 | Variable | Use |
 | --- | --- |
-| `AGENT_GUARD_ZERO_RETENTION_PROVIDERS` | The providers that keep no data, separated by commas. |
-| `AGENT_GUARD_RETAINING_PROVIDERS` | More providers that keep data, separated by commas. |
+| `AGENT_GUARD_ZERO_RETENTION_PROVIDERS` | The providers, or single models as `provider/model`, that keep no data, separated by commas. |
+| `AGENT_GUARD_RETAINING_PROVIDERS` | More providers or models that keep data, separated by commas. |
 | `AGENT_GUARD_PYTHON` | The Python to run. The default is `python`. |
 | `AGENT_GUARD_ROOT` | The path of this repository. Only a copied plugin needs it. |
 

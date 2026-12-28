@@ -75,12 +75,20 @@ message goes with the switch. This rule stops that request.
 - The first model request of a session sets its boundary: `zero-retention` or
   `retaining`. Later requests must stay on that side, in both directions. To
   change sides, start a new session.
+- A request that the harness makes for itself, such as a title for the session,
+  never sets the boundary. It can use a model that you did not choose. If it comes
+  before the conversation, it goes only to a zero-retention model, so a session can
+  stay without a title.
 - You say on which side each provider is. Put the names in
   `AGENT_GUARD_ZERO_RETENTION_PROVIDERS` and `AGENT_GUARD_RETAINING_PROVIDERS`,
   separated by commas. A name is the part before the slash in `provider/model`.
-- `openai`, `anthropic`, `google` and `xai` count as retaining
-  until you list them as zero-retention. No provider counts as zero-retention
-  until you list it. A name in both of your lists counts as retaining.
+- Some providers sell models with different terms. List one model as
+  `provider/model`, for example `opencode-go/kimi-k3`. The entry for a model comes
+  before the entry for its provider.
+- `openai`, `anthropic`, `google`, `xai`, `opencode` and
+  `opencode-go` count as retaining until you list them, or one of their models, as
+  zero-retention. Nothing counts as zero-retention until you list it. A name in
+  both of your lists counts as retaining.
 - **A provider that is on no list is refused**, also in a new session and also
   when it runs on your own computer. The message names the provider and the two
   settings.
@@ -112,6 +120,8 @@ does not stop a program that is built to get around it. It does not see:
 - files that programs outside the lists above write, such as `tar` or `git clone`;
 - the contents of a file that a command copies;
 - a credential that is split over two calls;
+- what an agent gives to a subagent: that is a new session, and it chooses its own
+  side of the retention boundary;
 - `/var/tmp`, and a plain `mktemp` that only makes an empty file;
 - pull requests that another client publishes, such as `glab` or an HTTP library,
   pull requests that are edited through the issues endpoint of GitHub, an API address
@@ -160,7 +170,11 @@ For `"event": "model.request"`, sent before a request goes to a model:
 
 - `tool`: `model`.
 - `input.session_id`: the session. Required.
-- `input.model`: `"provider/model"`, or an object with `providerID`. Required.
+- `input.model`: `"provider/model"`, or an object with `providerID` and `id`.
+  Required. Without the model name, only the entries for a provider count.
+- `input.kind`: `primary` for the conversation, or the name of a request that the
+  harness makes for itself, such as `title`. Without it, the request counts as the
+  conversation.
 - `input.message_count`: optional. Send `0` only for an empty session, because
   `0` lets the session choose its boundary again. Never send the messages.
 

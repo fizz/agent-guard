@@ -19,6 +19,11 @@ later request must stay inside it. A session that starts on a retaining provider
 keeps using retaining providers. A session that starts zero-retention keeps to
 zero-retention providers. To change boundary, start a new session.
 
+Only the conversation sets the boundary. A harness also sends requests of its own, to
+name a session or to shorten it, and can pick another model for them. Such a helper
+request can come first and holds the same messages, so without a boundary it goes only
+to a model that keeps nothing.
+
 The rule is symmetric on purpose. Zero-retention to retaining is the disclosure.
 Retaining to zero-retention discloses nothing, but without it a session would
 collect retained content and then read as a zero-retention session, so its label
@@ -26,6 +31,10 @@ would be false.
 
 A provider that nobody has listed is refused. A name does not say whether a provider
 keeps data, and a wrong guess in either direction is a disclosure or a false label.
+
+Some providers resell the models of others, and the terms differ per model. So the
+operator can list one model as ``provider/model``, and that entry comes before the
+entry for its provider.
 
 What this module stores
 -----------------------
@@ -63,8 +72,12 @@ RETAINING = "retaining"
 
 #: Provider identifiers whose models retain data, as an adapter reports them. The
 #: operator's lists below come first, because an operator can have an agreement.
-DEFAULT_RETAINING_PROVIDERS = frozenset({"openai", "anthropic", "google", "xai"})
-#: Comma-separated provider identifiers that the operator has checked.
+#: The two OpenCode plans offer both kinds of model, so they count as retaining until
+#: the operator lists a model: https://opencode.ai/docs/zen/ and https://opencode.ai/docs/go/
+DEFAULT_RETAINING_PROVIDERS = frozenset(
+    {"openai", "anthropic", "google", "xai", "opencode", "opencode-go"}
+)
+#: What the operator has checked: comma-separated "provider" or "provider/model" entries.
 RETAINING_VARIABLE = "AGENT_GUARD_RETAINING_PROVIDERS"
 ZERO_RETENTION_VARIABLE = "AGENT_GUARD_ZERO_RETENTION_PROVIDERS"
 
@@ -94,14 +107,48 @@ def provider_of(value: Any) -> str:
     return ""
 
 
-def boundary_for(provider: str) -> str | None:
-    """The side of the retention boundary that a provider is on, or None if nobody said."""
+def model_of(value: Any) -> str:
+    """The model without its provider, or "" if the adapter did not report one."""
+
+    if isinstance(value, Mapping):
+        for key in ("modelID", "modelId", "id"):
+            name = value.get(key)
+            if isinstance(name, str) and name:
+                return name.lower()
+        return ""
+    if isinstance(value, str):
+        # Only the first slash separates: a gateway's model name can hold more of them.
+        return value.partition("/")[2].lower()
+    return ""
+
+
+def _provider_and_model(fields: Mapping[str, Any]) -> tuple[str, str]:
+    """Both names, also when an adapter sends the provider in a field of its own."""
+
+    reported = fields.get("model")
+    separate = fields.get("provider")
+    if not separate:
+        return provider_of(reported), model_of(reported)
+    provider = provider_of(separate)
+    if isinstance(reported, str):
+        return provider, reported.lower().removeprefix(f"{provider}/")
+    return provider, model_of(reported) or model_of(separate)
+
+
+def boundary_for(provider: str, model: str = "") -> str | None:
+    """The side of the retention boundary that a model is on, or None if nobody said.
+
+    An entry for the model comes before an entry for its provider. Within one level,
+    a name in both lists keeps data.
+    """
 
     name = provider.lower()
-    if name in _listed(RETAINING_VARIABLE):
-        return RETAINING
-    if name in _listed(ZERO_RETENTION_VARIABLE):
-        return ZERO_RETENTION
+    entries = [f"{name}/{model.lower()}", name] if model else [name]
+    for entry in entries:
+        if entry in _listed(RETAINING_VARIABLE):
+            return RETAINING
+        if entry in _listed(ZERO_RETENTION_VARIABLE):
+            return ZERO_RETENTION
     return RETAINING if name in DEFAULT_RETAINING_PROVIDERS else None
 
 
@@ -211,7 +258,7 @@ def one_retention_boundary_per_session(
         return None
 
     session_id = request.input.get("session_id") or request.input.get("sessionID")
-    provider = provider_of(request.input.get("provider") or request.input.get("model"))
+    provider, model = _provider_and_model(request.input)
     if not isinstance(session_id, str) or not session_id or not provider:
         return Result(
             Decision.DENY,
@@ -225,33 +272,51 @@ def one_retention_boundary_per_session(
     count = request.input.get("message_count")
     is_empty = isinstance(count, int) and not isinstance(count, bool) and count == 0
 
+    # A request of the harness itself, such as "title" or "compaction".
+    kind = request.input.get("kind")
+    is_helper = isinstance(kind, str) and kind not in ("", "primary")
+
     store = ledger if ledger is not None else SessionLedger()
-    wanted = boundary_for(provider)
+    wanted = boundary_for(provider, model)
+    # The model is part of the name, because two models of one provider can differ.
+    name = f"{provider}/{model}" if model else provider
     if wanted is None:
+        only_this = f" To decide for this model only, add {name}." if model else ""
         return Result(
             Decision.DENY,
-            f"agent-guard does not know whether the provider {provider!r} keeps data. Find out, "
-            f"add {provider} to {ZERO_RETENTION_VARIABLE} or to {RETAINING_VARIABLE}, and "
-            "restart the harness.",
+            f"agent-guard does not know whether {name} keeps data. Find out, add {provider} to "
+            f"{ZERO_RETENTION_VARIABLE} or to {RETAINING_VARIABLE}, and restart the harness."
+            f"{only_this}",
             (RULE,),
         )
     try:
-        established = store.establish(session_id, wanted, restart=is_empty)
+        if is_helper:
+            established = store.boundary(session_id)
+        else:
+            established = store.establish(session_id, wanted, restart=is_empty)
     except LedgerError as error:
         return Result(Decision.DENY, _ledger_help(store.path, str(error)), (RULE,))
 
-    if wanted == established:
+    if wanted == established or (established is None and wanted == ZERO_RETENTION):
         return None
+
+    if established is None:
+        return Result(
+            Decision.DENY,
+            f"The harness asked {name} for a {kind} before the conversation chose its model. "
+            f"{name} retains data, so the first message does not go there.",
+            (RULE,),
+        )
 
     if wanted == RETAINING:
         detail = (
-            "This session holds messages written with a zero-retention provider. "
-            f"Sending them to {provider} would disclose them to a provider that retains data."
+            "This session holds messages written with a zero-retention model. "
+            f"Sending them to {name} would disclose them to a provider that retains data."
         )
     else:
         detail = (
             "This session holds messages written with a provider that retains data. "
-            f"Continuing on {provider} would put retained content into a zero-retention session."
+            f"Continuing on {name} would put retained content into a zero-retention session."
         )
 
-    return Result(Decision.DENY, f"{detail} Start a new session to use {provider}.", (RULE,))
+    return Result(Decision.DENY, f"{detail} Start a new session to use {name}.", (RULE,))

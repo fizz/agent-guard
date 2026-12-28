@@ -56,10 +56,11 @@ function modelRequestFor(event: any, fallbackCwd: string) {
     input: {
       session_id: text(event.sessionID),
       model: event.model ?? "",
+      // "primary" is the conversation. OpenCode picks the model of the others itself.
+      kind: text(event.kind),
     },
     metadata: {
       agent: text(event.agent),
-      kind: text(event.kind),
     },
   }
 }
