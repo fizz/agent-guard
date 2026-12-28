@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-guard"
-version = "0.1.0"
+version = "1.0.0"
 description = "Portable safety-policy core for coding-agent harnesses"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -16,3 +16,23 @@ agent-guard = "agent_guard.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101", "S603"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S104", "S105", "S106", "S108", "S311"]
+# The ephemeral-artifacts rule exists to detect /tmp paths, so the literals are
+# the point rather than a finding.
+"src/agent_guard/policy.py" = ["S108"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

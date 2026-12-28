@@ -1,0 +1,86 @@
+/** Drives the plugin the way OpenCode does, against the real policy. */
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import plugin from "./agent-guard.ts"
+
+const PROJECT = "/srv/app"
+const hooks: Record<string, (event: object) => Promise<void>> = {}
+const state = mkdtempSync(join(tmpdir(), "agent-guard-"))
+
+beforeAll(async () => {
+  process.env.AGENT_GUARD_STATE_DIR = state
+  process.env.AGENT_GUARD_ZERO_RETENTION_PROVIDERS = "local"
+  delete process.env.AGENT_GUARD_RETAINING_PROVIDERS
+  const hook = async (name: string, run: (event: object) => Promise<void>) => { hooks[name] = run }
+  await plugin.setup({ location: { directory: PROJECT }, tool: { hook }, session: { hook } })
+})
+
+afterAll(() => rmSync(state, { recursive: true }))
+
+const tool = (name: string, input: object) => hooks["execute.before"]({ tool: name, sessionID: "s1", input })
+const model = (sessionID: string, providerID: string) =>
+  hooks["model.request"]({ sessionID, model: { id: "m1", providerID } })
+
+test("harmless work goes through", async () => {
+  await tool("shell", { command: "git status --short" })
+  await tool("write", { path: `${PROJECT}/notes.md`, content: "x" })
+  await tool("read", { path: "/tmp/notes.md" })
+})
+
+test("a refused command stops the tool, with the rule in the message", async () => {
+  await expect(tool("shell", { command: "pr-voice-approve abc123" })).rejects.toThrow("no-self-approval")
+  await expect(tool("bash", { command: "pr-voice-approve abc123" })).rejects.toThrow("no-self-approval")
+})
+
+test("the shell tool's own directory counts", async () => {
+  const command = "echo x > report.md"
+  await tool("shell", { command, workdir: "docs" })
+  await expect(tool("shell", { command, workdir: "/tmp" })).rejects.toThrow("no-ephemeral-artifacts")
+  await expect(tool("shell", { command, workdir: "../../tmp" })).rejects.toThrow("no-ephemeral-artifacts")
+  await expect(tool("shell", { command, workdir: "~/../../tmp" })).rejects.toThrow("no-ephemeral-artifacts")
+})
+
+test("both names of the path field are read", async () => {
+  for (const field of ["path", "filePath"]) {
+    await expect(tool("write", { [field]: "/tmp/a.md", content: "x" })).rejects.toThrow("no-ephemeral-artifacts")
+  }
+})
+
+test("a credential inside an edit is read", async () => {
+  const newString = "key AKIA" + "IOSFODNN7EXAMPLE"
+  const edit = { path: `${PROJECT}/CLAUDE.md`, oldString: "a", newString }
+  await expect(tool("edit", edit)).rejects.toThrow("no-secret-to-durable-memory")
+})
+
+test("a tool call without the fields that the policy reads is stopped", async () => {
+  await expect(tool("write", { target: "/tmp/a.md" })).rejects.toThrow("could not evaluate")
+  await expect(tool("shell", { script: "ls" })).rejects.toThrow("could not evaluate")
+})
+
+test("a pull request stops and shows its text", async () => {
+  const command = "gh pr create -R acme/app --title 'The title' --body 'The body'"
+  await expect(tool("shell", { command })).rejects.toThrow("The body")
+})
+
+test("a session stays with one kind of provider", async () => {
+  await model("s1", "local")
+  await model("s1", "local")
+  await expect(model("s1", "openai")).rejects.toThrow("one-retention-boundary-per-session")
+  await model("s2", "openai")
+  await expect(model("s3", "unknown")).rejects.toThrow("AGENT_GUARD_ZERO_RETENTION_PROVIDERS")
+})
+
+test("a damaged session record stops the request", async () => {
+  writeFileSync(join(state, "sessions.json"), "{")
+  await expect(model("s1", "local")).rejects.toThrow("sessions.json")
+})
+
+test("a Python that does not start stops the action", async () => {
+  process.env.AGENT_GUARD_PYTHON = "/nonexistent/python"
+  await expect(tool("shell", { command: "ls" })).rejects.toThrow()
+  delete process.env.AGENT_GUARD_PYTHON
+})
