@@ -335,6 +335,7 @@ def human_pr_voice_approval(request: Request) -> Result | None:
         Decision.ASK,
         "A human must review this pull-request text before it is published. "
         f"Draft fingerprint: {fingerprint}. Exact text: {shown}. "
-        "The agent must not publish it. The human reviews it and runs the command.",
+        "Only the human publishes it: by approving this prompt, or by running the command where "
+        "the agent shows no prompt.",
         (RULE,),
     )

@@ -1,0 +1,6 @@
+{
+  "name": "agent-guard",
+  "description": "agent-guard, one safety policy for the tool calls of every coding agent",
+  "owner": { "name": "Fizz Orange" },
+  "plugins": [{ "name": "agent-guard", "source": "./" }]
+}
