@@ -46,7 +46,7 @@ function requestFor(event: any, fallbackCwd: string) {
  * first. The event has no messages, and none are needed. The content that a
  * retention policy protects must not pass through the guard that protects it.
  */
-function modelRequestFor(event: any, fallbackCwd: string) {
+function modelRequestFor(event: any, fallbackCwd: string, sources: (string | null)[]) {
   return {
     version: 1,
     harness: "opencode",
@@ -58,11 +58,35 @@ function modelRequestFor(event: any, fallbackCwd: string) {
       model: event.model ?? "",
       // "primary" is the conversation. OpenCode picks the model of the others itself.
       kind: text(event.kind),
+      source_session_ids: sources,
     },
     metadata: {
       agent: text(event.agent),
     },
   }
+}
+
+/**
+ * The sessions that a session comes from, the nearest first: the parent of a subagent, the
+ * source of a fork, and their own sources. A null stands for one that OpenCode cannot look
+ * up, for example because it was deleted. The policy then keeps a session that has no
+ * recorded side away from models that keep data.
+ */
+async function sourcesOf(ctx: any, sessionID: string): Promise<(string | null)[]> {
+  const chain = [sessionID]
+  // The loop also visits the ids that it adds.
+  for (const id of chain) {
+    try {
+      const session = await ctx.session.get({ sessionID: id })
+      if (session.id !== id) throw new Error("not the session that was asked for")
+      for (const source of [session.parentID, session.fork?.sessionID]) {
+        if (source && !chain.includes(source)) chain.push(source)
+      }
+    } catch {
+      return [...chain.slice(1), null]
+    }
+  }
+  return chain.slice(1)
 }
 
 function enforce(result: GuardResult, blocked: string): void {
@@ -107,7 +131,8 @@ export default {
       enforce(await evaluate(requestFor(event, ctx.location.directory)), "this action")
     })
     await ctx.session.hook("model.request", async (event) => {
-      enforce(await evaluate(modelRequestFor(event, ctx.location.directory)), "this request")
+      const sources = await sourcesOf(ctx, text(event.sessionID))
+      enforce(await evaluate(modelRequestFor(event, ctx.location.directory, sources)), "this request")
     })
   },
 }
