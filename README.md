@@ -12,7 +12,8 @@ The core is Python 3.11 or later and has no dependencies.
 | Harness | Adapter in this repository |
 | --- | --- |
 | OpenCode V2 | Yes, in [`adapters/opencode`](adapters/opencode/README.md). Tested with 2.2.6. |
-| Claude Code, Codex, Gemini CLI, others | No. The protocol fits them, but nobody has written the adapter here. |
+| Claude Code | Yes, in [`adapters/claude-code`](adapters/claude-code/README.md), with gaps in the retention rule. Tested with 2.1.355. |
+| Codex, Gemini CLI, others | No. The protocol fits them, but nobody has written the adapter here. |
 
 ## Rules
 
@@ -35,8 +36,9 @@ A human sees the exact title and body of a pull request before it is published.
 The rule covers `gh pr create`, `gh pr edit`, and `gh api` or `curl` writes to
 the pull-request endpoints of GitHub, GitLab and Bitbucket.
 
-- The answer is `ask`. The reason has the exact text and its fingerprint. The
-  human reviews the text and runs the command. The agent does not.
+- The answer is `ask`. The reason has the exact text and its fingerprint. A human
+  reads the text. Then the human approves the call or, when the harness shows no
+  prompt, runs the command. The agent does not.
 - The answer is `deny` when the policy cannot read the text. Examples are
   `--fill`, `--template`, standard input, an unknown variable, a body file that
   the same command writes, and a GraphQL request that creates or edits a pull
@@ -134,6 +136,9 @@ does not stop a program that is built to get around it. It does not see:
 - files that programs outside the lists above write, such as `tar` or `git clone`;
 - the contents of a file that a command copies;
 - a credential that is split over two calls;
+- in Claude Code, the first prompt after a session is resumed with another model, when
+  your lists tell the models of the provider apart, and some requests that have no
+  event: its [adapter](adapters/claude-code/README.md) lists them;
 - the answer of a zero-retention subagent that a retaining session called: it goes back
   to that session, and so to its provider;
 - `/var/tmp`, and a plain `mktemp` that only makes an empty file;

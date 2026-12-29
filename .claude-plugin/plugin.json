@@ -1,0 +1,19 @@
+{
+  "name": "agent-guard",
+  "version": "1.2.0",
+  "description": "One safety policy for the tool calls of every coding agent",
+  "author": { "name": "Fizz Orange" },
+  "homepage": "https://github.com/fizz/agent-guard",
+  "repository": "https://github.com/fizz/agent-guard",
+  "license": "MIT",
+  "engines": { "claude-code": ">=2.1.345" },
+  "hooks": "./adapters/claude-code/hooks.json",
+  "userConfig": {
+    "python": {
+      "type": "string",
+      "title": "Python",
+      "description": "The Python 3.11 or later that runs the policy: its full path",
+      "required": true
+    }
+  }
+}

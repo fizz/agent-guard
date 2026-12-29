@@ -2,7 +2,7 @@ name: ci
 
 # The policy core decides whether an agent may act, so every pull request and every
 # push to main runs the linter, the tests on Python 3.11 and 3.13, and the tests of
-# the OpenCode adapter.
+# the OpenCode adapter. The Python tests include the Claude Code adapter.
 
 on:
   push:
